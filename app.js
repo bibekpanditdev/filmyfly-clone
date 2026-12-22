@@ -7,9 +7,11 @@
   const {
     SITE_CONFIG,
     CATEGORIES,
-    MOVIES,
     STATIC_PAGES,
     SEO_TAGS,
+    validateHttpUrl,
+    initCatalog,
+    getMovies,
     makePosterDataUri,
     makeScreenshotStripDataUri,
   } = DATA;
@@ -31,6 +33,16 @@
   function getPageNumber() {
     const raw = parseInt(getParam('page', '1'), 10);
     return Number.isFinite(raw) && raw >= 1 ? raw : 1;
+  }
+
+  function resolvePosterSrc(movie, width, height) {
+    const custom = validateHttpUrl(movie.posterUrl || '');
+    return custom || makePosterDataUri(movie, width, height);
+  }
+
+  function resolveScreenshotSrc(movie) {
+    const custom = validateHttpUrl(movie.screenshotUrl || '');
+    return custom || makeScreenshotStripDataUri(movie);
   }
 
   function renderHeaderShell(options = {}) {
@@ -103,6 +115,7 @@
         </div>
         <div class="footer-links">
           <a href="./index.html" class="button button2">FilmyFly Home Page</a>
+          <a href="./admin.html" class="button button1">Admin Panel</a>
         </div>
         <div class="footer-spacer"></div>
       </footer>
@@ -110,7 +123,8 @@
   }
 
   function renderMovieRow(movie) {
-    const thumb = makePosterDataUri(movie, 60, 65);
+    const thumb = resolvePosterSrc(movie, 60, 65);
+    const fallbackThumb = makePosterDataUri(movie, 60, 65);
     const movieUrl = `./movie.html?id=${encodeURIComponent(movie.id)}`;
     const catUrl = `./category.html?id=${encodeURIComponent(movie.categorySlug)}`;
     return `
@@ -120,7 +134,7 @@
             <tr>
               <td class="thumb-cell">
                 <a class="row-thumb-link" href="${movieUrl}">
-                  <img class="row-thumb" src="${thumb}" alt="${escapeHtml(movie.shortTitle)}" width="60" height="65" loading="lazy">
+                  <img class="row-thumb" src="${thumb}" data-fallback="${fallbackThumb}" alt="${escapeHtml(movie.shortTitle)}" width="60" height="65" loading="lazy">
                 </a>
               </td>
               <td align="left" width="100%">
@@ -134,6 +148,17 @@
         </table>
       </div>
     `;
+  }
+
+  function attachImageFallbacks(container) {
+    container.querySelectorAll('img[data-fallback]').forEach((img) => {
+      img.addEventListener('error', () => {
+        const fb = img.getAttribute('data-fallback');
+        if (fb && img.src !== fb) {
+          img.src = fb;
+        }
+      });
+    });
   }
 
   function renderPagination(currentPage, totalPages, buildHref) {
@@ -163,8 +188,9 @@
   }
 
   function countMoviesForCategory(cat) {
+    const movies = getMovies();
     const targetSlug = cat.aliasOf || cat.slug;
-    return MOVIES.filter((m) => m.categorySlug === targetSlug).length;
+    return movies.filter((m) => m.categorySlug === targetSlug).length;
   }
 
   function renderCategoryDirectory() {
@@ -196,13 +222,14 @@
   // --- Page Renderers ---
 
   function renderHomePage(root) {
+    const movies = getMovies();
     const page = getPageNumber();
     const perPage = SITE_CONFIG.itemsPerPage;
-    const trending = MOVIES.filter((m) => m.trending);
-    const totalPages = Math.max(1, Math.ceil(MOVIES.length / perPage));
+    const trending = movies.filter((m) => m.trending);
+    const totalPages = Math.max(1, Math.ceil(movies.length / perPage));
     const safePage = Math.min(page, totalPages);
     const start = (safePage - 1) * perPage;
-    const pageItems = MOVIES.slice(start, start + perPage);
+    const pageItems = movies.slice(start, start + perPage);
 
     document.title = safePage > 1
       ? `FilmyFly - Page ${safePage} - South Hindi And Bollywood`
@@ -210,7 +237,7 @@
 
     root.innerHTML = `
       ${renderHeaderShell({ showHomeBar: false })}
-      ${safePage === 1 ? `
+      ${safePage === 1 && trending.length ? `
         <h2>🔥 Trending Movies &amp; Web Series This Week 🔥</h2>
         <div id="trending-list">${trending.map(renderMovieRow).join('')}</div>
       ` : ''}
@@ -220,18 +247,20 @@
       ${renderCategoryDirectory()}
       <div class="seo-copy">
         <p><strong>FilmyFly</strong> par aapko milte hain latest Bollywood Hindi Movies, South Hindi Dubbed Movie, Hollywood Hindi Movies, Punjabi Movies, Animation Movies, Japanese Anime aur Web Series ke categorized listings 480p, 720p, 1080p aur HEVC ESub labels ke saath.</p>
-        <p>Browse by category above or use the top search bar to filter titles by language, year, genre, or cast. Every page and category link on this site is fully interactive.</p>
+        <p>Browse by category above, use the top search bar, or manage catalog entries and download links from the <a href="./admin.html">Admin Panel</a>.</p>
       </div>
       ${renderSeoTagsBlock(SEO_TAGS)}
       ${renderFooterShell()}
     `;
+    attachImageFallbacks(root);
   }
 
   function renderCategoryPage(root) {
+    const movies = getMovies();
     const slug = getParam('id', CATEGORIES[0].slug);
     const cat = CATEGORIES.find((c) => c.slug === slug) || CATEGORIES[0];
     const effectiveSlug = cat.aliasOf || cat.slug;
-    const filtered = MOVIES.filter((m) => m.categorySlug === effectiveSlug);
+    const filtered = movies.filter((m) => m.categorySlug === effectiveSlug);
 
     const page = getPageNumber();
     const perPage = SITE_CONFIG.itemsPerPage;
@@ -258,6 +287,7 @@
       ${renderSeoTagsBlock([cat.name, 'FilmyFly', 'Filmy4wap', '480p', '720p', '1080p', 'ESub'])}
       ${renderFooterShell()}
     `;
+    attachImageFallbacks(root);
   }
 
   function triggerMetadataDownload(movie, qualityLabel) {
@@ -274,7 +304,7 @@
       '',
       `Description: ${movie.description}`,
       '',
-      'Note: This is a sample catalog metadata sheet. Set SITE_CONFIG.downloadMirrorBaseUrl in data.js to connect your own media host.',
+      'Note: No link is configured for this resolution yet. Add links via admin.html.',
     ].join('\n');
 
     const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
@@ -289,14 +319,34 @@
   }
 
   function renderMovieDetailPage(root) {
-    const rawId = parseInt(getParam('id', String(MOVIES[0].id)), 10);
-    const movie = MOVIES.find((m) => m.id === rawId) || MOVIES[0];
-    const posterUri = makePosterDataUri(movie, 280, 380);
-    const screenshotUri = makeScreenshotStripDataUri(movie);
+    const movies = getMovies();
+    const rawId = parseInt(getParam('id', String(movies[0]?.id || 1001)), 10);
+    const movie = movies.find((m) => m.id === rawId) || movies[0];
+    const posterUri = resolvePosterSrc(movie, 280, 380);
+    const fallbackPoster = makePosterDataUri(movie, 280, 380);
+    const screenshotUri = resolveScreenshotSrc(movie);
+    const fallbackScreenshot = makeScreenshotStripDataUri(movie);
+    const links = movie.links || {};
 
-    const sameCategory = MOVIES.filter((m) => m.id !== movie.id && m.categorySlug === movie.categorySlug);
-    const others = MOVIES.filter((m) => m.id !== movie.id && m.categorySlug !== movie.categorySlug);
+    const sameCategory = movies.filter((m) => m.id !== movie.id && m.categorySlug === movie.categorySlug);
+    const others = movies.filter((m) => m.id !== movie.id && m.categorySlug !== movie.categorySlug);
     const related = [...sameCategory, ...others].slice(0, 8);
+
+    const qualityDefs = [
+      { key: '480p', label: '480p [SD]', cls: 'bg1' },
+      { key: '720p', label: '720p [HD]', cls: 'bg2' },
+      { key: '1080p', label: '1080p [Full HD]', cls: 'bg4' },
+      { key: '2160p', label: '2160p [4K UHD]', cls: 'bg5' },
+    ];
+
+    const qualityButtonsHtml = qualityDefs.map((q) => {
+      const hasCustomLink = Boolean(validateHttpUrl(links[q.key] || ''));
+      return `
+        <button type="button" class="dl-quality-btn ${q.cls}" data-quality="${q.key}">
+          ${escapeHtml(q.label)}${hasCustomLink ? ' ✓' : ''}
+        </button>
+      `;
+    }).join('');
 
     document.title = `${movie.title} » FilmyFly 2026`;
 
@@ -304,7 +354,7 @@
       ${renderHeaderShell({ showHomeBar: true })}
       <h2>${escapeHtml(movie.title)}</h2>
       <div class="movie-thumb">
-        <img class="movie-cover" src="${posterUri}" alt="${escapeHtml(movie.shortTitle)} Poster" width="280" height="380">
+        <img class="movie-cover" src="${posterUri}" data-fallback="${fallbackPoster}" alt="${escapeHtml(movie.shortTitle)} Poster" width="280" height="380">
       </div>
       <h2 class="file-info-title">👉File Info👈</h2>
       <div class="movie-info">
@@ -325,20 +375,15 @@
         </button>
         <div class="dl-panel" id="dl-panel">
           <h4>Select Quality / Format</h4>
-          <p>Choose a resolution below. Because no external media host is configured in <code>SITE_CONFIG.downloadMirrorBaseUrl</code>, clicking a button downloads the release metadata sheet (<code>.txt</code>) as a working demo action.</p>
-          <div class="dl-quality-grid">
-            <button type="button" class="dl-quality-btn bg1" data-quality="480p">480p [SD]</button>
-            <button type="button" class="dl-quality-btn bg2" data-quality="720p">720p [HD]</button>
-            <button type="button" class="dl-quality-btn bg4" data-quality="1080p">1080p [Full HD]</button>
-            <button type="button" class="dl-quality-btn bg5" data-quality="2160p-4K">2160p [4K UHD]</button>
-          </div>
+          <p>Buttons marked with <strong>✓</strong> open the link configured in <a href="./admin.html">Admin Panel</a>. Unconfigured resolutions download a sample release info sheet (<code>.txt</code>).</p>
+          <div class="dl-quality-grid">${qualityButtonsHtml}</div>
           <div class="dl-status" id="dl-status" role="status"></div>
         </div>
       </div>
 
       <h3>Screenshot</h3>
       <div class="showimage ss">
-        <img src="${screenshotUri}" alt="${escapeHtml(movie.shortTitle)} Preview Screenshots" width="760" height="432" loading="lazy">
+        <img src="${screenshotUri}" data-fallback="${fallbackScreenshot}" alt="${escapeHtml(movie.shortTitle)} Preview Screenshots" width="760" height="432" loading="lazy">
       </div>
 
       <h3>Related Movies</h3>
@@ -354,6 +399,8 @@
       ${renderFooterShell()}
     `;
 
+    attachImageFallbacks(root);
+
     const toggleBtn = document.getElementById('toggle-dl-panel');
     const panel = document.getElementById('dl-panel');
     const statusBox = document.getElementById('dl-status');
@@ -367,6 +414,15 @@
     document.querySelectorAll('.dl-quality-btn[data-quality]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const q = btn.getAttribute('data-quality');
+        const customLink = validateHttpUrl(links[q] || '');
+        if (customLink) {
+          window.open(customLink, '_blank', 'noopener,noreferrer');
+          if (statusBox) {
+            statusBox.textContent = `Opened configured ${q} link in a new tab.`;
+            statusBox.classList.add('is-visible');
+          }
+          return;
+        }
         if (SITE_CONFIG.downloadMirrorBaseUrl) {
           const target = `${SITE_CONFIG.downloadMirrorBaseUrl.replace(/\/$/, '')}/${movie.id}/${encodeURIComponent(q)}`;
           window.open(target, '_blank', 'noopener,noreferrer');
@@ -374,7 +430,7 @@
         }
         triggerMetadataDownload(movie, q);
         if (statusBox) {
-          statusBox.textContent = `Downloaded sample release info sheet for ${movie.shortTitle} (${q}).`;
+          statusBox.textContent = `No ${q} link set yet — downloaded sample release info sheet for ${movie.shortTitle}. Add links in Admin Panel.`;
           statusBox.classList.add('is-visible');
         }
       });
@@ -382,11 +438,12 @@
   }
 
   function renderSearchPage(root) {
+    const movies = getMovies();
     const query = getParam('q', '').trim();
     const catFilter = getParam('cat', '').trim();
     const qLower = query.toLowerCase();
 
-    let matches = MOVIES.filter((m) => {
+    const matches = movies.filter((m) => {
       if (catFilter && m.categorySlug !== catFilter) return false;
       if (!qLower) return true;
       const haystack = [
@@ -414,7 +471,7 @@
 
     const uniqueCats = CATEGORIES.filter((c) => !c.aliasOf);
     const chips = [
-      `<a class="filter-chip${!catFilter ? ' is-active' : ''}" href="./search.html?q=${encodeURIComponent(query)}">All (${MOVIES.length})</a>`,
+      `<a class="filter-chip${!catFilter ? ' is-active' : ''}" href="./search.html?q=${encodeURIComponent(query)}">All (${movies.length})</a>`,
       ...uniqueCats.map((c) => {
         const active = catFilter === c.slug ? ' is-active' : '';
         return `<a class="filter-chip${active}" href="./search.html?q=${encodeURIComponent(query)}&cat=${encodeURIComponent(c.slug)}">${escapeHtml(c.name)}</a>`;
@@ -439,6 +496,7 @@
       ${renderSeoTagsBlock(SEO_TAGS)}
       ${renderFooterShell()}
     `;
+    attachImageFallbacks(root);
   }
 
   function renderGuidePage(root) {
@@ -453,7 +511,7 @@
           <li><strong>Browse Categories:</strong> Scroll to <em>Select Category</em> on the home page to filter by Bollywood, South Hindi Dubbed, Hollywood, Web Series, Animation, or Japanese Anime.</li>
           <li><strong>Check File Info:</strong> Open any listing to view its full poster, genre, duration, release date, language, starcast, size options, and preview frames.</li>
           <li><strong>Select Quality:</strong> Click the green <em>Download 480p 720p 1080p 2160p(4k) [HD]</em> button to open the resolution picker.</li>
-          <li><strong>Can't Find a Title?</strong> Use the <a href="./request.html">Movie Request</a> page to submit a title request.</li>
+          <li><strong>Manage Catalog &amp; Links:</strong> Site owners can add or edit entries and resolution links in the <a href="./admin.html">Admin Panel</a> and export <code>catalog.json</code> to publish on GitHub Pages.</li>
         </ol>
         <p><a href="./index.html">← Back to FilmyFly Home Page</a></p>
       </div>
@@ -604,11 +662,25 @@
     }
   }
 
-  document.addEventListener('DOMContentLoaded', () => {
+  window.FILMYFLY_UI = {
+    escapeHtml,
+    renderHeaderShell,
+    renderFooterShell,
+    bindNoticeClose,
+    resolvePosterSrc,
+  };
+
+  document.addEventListener('DOMContentLoaded', async () => {
     const root = document.getElementById('app');
     if (!root) return;
 
+    await initCatalog();
+
     const pageType = document.body.getAttribute('data-page') || 'home';
+    if (pageType === 'admin') {
+      return;
+    }
+
     switch (pageType) {
       case 'category':
         renderCategoryPage(root);

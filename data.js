@@ -824,12 +824,129 @@ window.FILMYFLY_DATA = (() => {
     return `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(svg)}`;
   }
 
+  const STORAGE_KEY = 'ff_admin_catalog_v1';
+  let activeMovies = MOVIES.map((m) => ({ ...m, links: { ...(m.links || {}) } }));
+
+  function validateHttpUrl(raw) {
+    if (!raw || typeof raw !== 'string') return '';
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return parsed.href;
+      }
+    } catch {
+      return '';
+    }
+    return '';
+  }
+
+  function normalizeMovie(raw, fallbackId) {
+    const cat = CATEGORIES.find((c) => c.slug === raw.categorySlug) || CATEGORIES[1];
+    const links = raw.links && typeof raw.links === 'object' ? raw.links : {};
+    return {
+      id: Number.isFinite(Number(raw.id)) ? Number(raw.id) : fallbackId,
+      trending: Boolean(raw.trending),
+      title: String(raw.title || 'Untitled Movie').trim(),
+      shortTitle: String(raw.shortTitle || raw.title || 'UNTITLED').trim().toUpperCase().slice(0, 32),
+      year: String(raw.year || '2026').trim(),
+      categorySlug: cat.aliasOf || cat.slug,
+      categoryName: String(raw.categoryName || cat.name).trim(),
+      color: String(raw.color || cat.color || '#006699').trim(),
+      palette: Array.isArray(raw.palette) && raw.palette.length === 3 ? raw.palette : ['#182032', '#264673', '#ffdd95'],
+      genre: String(raw.genre || 'Drama').trim(),
+      duration: String(raw.duration || '2h 00min').trim(),
+      releaseDate: String(raw.releaseDate || '2026').trim(),
+      language: String(raw.language || 'Hindi').trim(),
+      starcast: String(raw.starcast || 'TBA').trim(),
+      size: String(raw.size || '400MB / 1.0GB / 2.2GB').trim(),
+      description: String(raw.description || '').trim(),
+      posterUrl: validateHttpUrl(raw.posterUrl || ''),
+      screenshotUrl: validateHttpUrl(raw.screenshotUrl || ''),
+      links: {
+        '480p': validateHttpUrl(links['480p'] || ''),
+        '720p': validateHttpUrl(links['720p'] || ''),
+        '1080p': validateHttpUrl(links['1080p'] || ''),
+        '2160p': validateHttpUrl(links['2160p'] || ''),
+      },
+      tags: Array.isArray(raw.tags)
+        ? raw.tags.map((t) => String(t).trim()).filter(Boolean)
+        : String(raw.tags || '').split(',').map((t) => t.trim()).filter(Boolean),
+    };
+  }
+
+  function loadFromLocalStorage() {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      if (!saved) return null;
+      const parsed = JSON.parse(saved);
+      if (!Array.isArray(parsed) || !parsed.length) return null;
+      return parsed.map((item, idx) => normalizeMovie(item, 2000 + idx));
+    } catch {
+      return null;
+    }
+  }
+
+  async function initCatalog() {
+    const localDraft = loadFromLocalStorage();
+    if (localDraft) {
+      activeMovies = localDraft;
+      return activeMovies;
+    }
+    try {
+      const res = await fetch('./catalog.json', { cache: 'no-store' });
+      if (res.ok) {
+        const json = await res.json();
+        const list = Array.isArray(json) ? json : (Array.isArray(json.movies) ? json.movies : null);
+        if (list && list.length) {
+          activeMovies = list.map((item, idx) => normalizeMovie(item, 2000 + idx));
+          return activeMovies;
+        }
+      }
+    } catch {
+      // catalog.json is optional; fall back to built-in defaults.
+    }
+    activeMovies = MOVIES.map((m) => normalizeMovie(m, m.id));
+    return activeMovies;
+  }
+
+  function getMovies() {
+    return activeMovies;
+  }
+
+  function saveMovies(list) {
+    const normalized = list.map((item, idx) => normalizeMovie(item, 2000 + idx));
+    activeMovies = normalized;
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
+    return activeMovies;
+  }
+
+  function resetMovies() {
+    localStorage.removeItem(STORAGE_KEY);
+    activeMovies = MOVIES.map((m) => normalizeMovie(m, m.id));
+    return activeMovies;
+  }
+
+  function getNextId() {
+    const maxId = activeMovies.reduce((max, m) => Math.max(max, Number(m.id) || 0), 1000);
+    return maxId + 1;
+  }
+
   return {
     SITE_CONFIG,
     CATEGORIES,
     MOVIES,
     STATIC_PAGES,
     SEO_TAGS,
+    STORAGE_KEY,
+    validateHttpUrl,
+    normalizeMovie,
+    initCatalog,
+    getMovies,
+    saveMovies,
+    resetMovies,
+    getNextId,
     makePosterDataUri,
     makeScreenshotStripDataUri,
   };
